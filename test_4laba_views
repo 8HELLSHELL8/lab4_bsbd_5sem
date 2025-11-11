@@ -1,0 +1,208 @@
+
+
+
+
+
+SELECT *
+FROM app.access_point_with_rights
+WHERE segment_id > 0;
+
+
+
+
+
+
+-- Тест 1: UPDATE для access_point
+UPDATE app.access_point 
+SET description = 'Новое описание с чувствительными данными', 
+    name = 'Updated Name'
+WHERE ap_id = 1;
+
+-- Проверка лога
+SELECT log_id, table_name, operation, record_id, old_data, new_data 
+FROM audit.row_change_log 
+WHERE table_name = 'app.access_point' 
+ORDER BY changed_at DESC 
+LIMIT 1;
+
+-- Тест 2: DELETE для access_event
+DELETE FROM app.access_event 
+WHERE event_id = 1;
+
+-- Проверка лога
+SELECT log_id, table_name, operation, record_id, old_data, new_data 
+FROM audit.row_change_log 
+WHERE table_name = 'app.access_event' 
+ORDER BY changed_at DESC 
+LIMIT 1;
+
+-- Тест 3: UPDATE для access_event с деталями
+UPDATE app.access_event 
+SET detail = 'Ошибка доступа: пользователь не найден в системе',
+    result = 2
+WHERE event_id = 2;
+
+-- Проверка что detail замаскирован
+SELECT new_data->>'detail' as masked_detail
+FROM audit.row_change_log 
+WHERE table_name = 'app.access_event' 
+ORDER BY changed_at DESC 
+LIMIT 1;
+
+
+DELETE FROM app.card 
+WHERE segment_id = 1;
+
+
+DELETE FROM app.card 
+WHERE segment_id = 2;
+
+
+
+
+
+
+INSERT INTO app.card (card_number, account_id, segment_id, disabled)
+SELECT
+  md5(random()::text || g)::text AS card_number,
+  (random() * 5 + 1)::int AS account_id,  -- 1..10000
+  (random() * 4 + 1)::int AS segment_id,     -- 1..5
+  (random() < 0.1) AS disabled
+FROM generate_series(1, 100000) AS g;
+
+
+
+
+
+INSERT INTO app.card (card_number, account_id, segment_id, disabled)
+SELECT                                                              
+  md5(random()::text || g)::text AS card_number,                    
+  (random() * 5 + 1)::int AS account_id,                    
+  (random() * 4 + 1)::int AS segment_id,                    
+  (random() < 0.1) AS disabled                    
+FROM generate_series(1, 100000) g;
+
+
+ALTER TABLE app.card DISABLE ROW LEVEL SECURITY;
+
+EXPLAIN (ANALYZE, BUFFERS, VERBOSE)
+SELECT card_number, segment_id
+FROM app.card
+WHERE account_id = 123;
+
+
+
+
+anton@VBOX:~/bsbd/lab4_bsbd$ docker exec -it postgres_database psql -U postgres -d laba_4
+NOTICE:  Setting context for user: postgres
+psql (17.2 (Debian 17.2-1.pgdg120+1))
+Type "help" for help.
+
+laba_4=# ALTER TABLE app.card ENABLE ROW LEVEL SECURITY;
+ALTER TABLE
+laba_4=# 
+laba_4=# 
+laba_4=# CREATE POLICY card_segment_policy ON app.card
+USING (segment_id = 1);
+CREATE POLICY
+laba_4=# 
+laba_4=# INSERT INTO ref.segment (segment_id) VALUES (1), (2), (3), (4), (5)
+ON CONFLICT DO NOTHING;
+
+INSERT INTO app.account (account_id) 
+SELECT generate_series(1, 100000);
+
+INSERT INTO app.card (card_number, account_id, segment_id, disabled)
+SELECT
+  md5(random()::text || g)::text AS card_number,
+  (random() * 5 + 1)::int AS account_id,
+  (random() * 4 + 1)::int AS segment_id,
+  (random() < 0.1) AS disabled
+FROM generate_series(1, 100000) g;
+ERROR:  null value in column "segment_name" of relation "segment" violates not-null constraint
+DETAIL:  Failing row contains (1, null, null).
+ERROR:  null value in column "username" of relation "account" violates not-null constraint
+DETAIL:  Failing row contains (1, null, null, null, null, t, 2025-11-10 14:38:48.123739+00, null).
+INSERT 0 100000
+laba_4=# 
+laba_4=# 
+laba_4=#                                                                    
+INSERT INTO app.card (card_number, account_id, segment_id, disabled)
+SELECT                                                              
+  md5(random()::text || g)::text AS card_number,                    
+  (random() * 5 + 1)::int AS account_id,                    
+  (random() * 4 + 1)::int AS segment_id,                    
+  (random() < 0.1) AS disabled                    
+FROM generate_series(1, 100000) g;
+INSERT 0 100000
+laba_4=# 
+laba_4=# 
+laba_4=# ALTER TABLE app.card DISABLE ROW LEVEL SECURITY;
+
+EXPLAIN (ANALYZE, BUFFERS, VERBOSE)
+SELECT card_number, segment_id
+FROM app.card
+WHERE account_id = 123;
+ALTER TABLE
+                                               QUERY PLAN                                               
+--------------------------------------------------------------------------------------------------------
+ Seq Scan on app.card  (cost=0.00..4970.27 rows=7 width=36) (actual time=11.341..11.342 rows=0 loops=1)
+   Output: card_number, segment_id
+   Filter: (card.account_id = 123)
+   Rows Removed by Filter: 200011
+   Buffers: shared hit=2470
+ Planning:
+   Buffers: shared hit=44
+ Planning Time: 0.310 ms
+ Execution Time: 11.359 ms
+(9 rows)
+
+laba_4=# 
+laba_4=# 
+laba_4=# SET app.current_segment_id = '2';
+
+ALTER TABLE app.card ENABLE ROW LEVEL SECURITY;
+
+EXPLAIN (ANALYZE, BUFFERS, VERBOSE)
+SELECT card_number, segment_id
+FROM app.card
+WHERE account_id = 123;
+SET
+ALTER TABLE
+                                              QUERY PLAN                                              
+------------------------------------------------------------------------------------------------------
+ Seq Scan on app.card  (cost=0.00..4970.14 rows=7 width=36) (actual time=9.100..9.101 rows=0 loops=1)
+   Output: card_number, segment_id
+   Filter: (card.account_id = 123)
+   Rows Removed by Filter: 200011
+   Buffers: shared hit=2470
+ Planning:
+   Buffers: shared hit=36 dirtied=1
+ Planning Time: 0.283 ms
+ Execution Time: 9.122 ms
+(9 rows)
+
+laba_4=# 
+laba_4=# 
+laba_4=# CREATE INDEX CONCURRENTLY idx_card_segment_account ON app.card (segment_id, account_id);
+CREATE INDEX
+laba_4=# 
+laba_4=# 
+laba_4=# EXPLAIN (ANALYZE, BUFFERS, VERBOSE)
+SELECT card_number, segment_id
+FROM app.card
+WHERE account_id = 123;
+                                                              QUERY PLAN                                                               
+---------------------------------------------------------------------------------------------------------------------------------------
+ Index Scan using idx_card_segment_account on app.card  (cost=0.42..2235.90 rows=7 width=36) (actual time=0.190..0.191 rows=0 loops=1)
+   Output: card_number, segment_id
+   Index Cond: (card.account_id = 123)
+   Buffers: shared hit=175
+ Planning:
+   Buffers: shared hit=15 read=1
+ Planning Time: 0.197 ms
+ Execution Time: 0.266 ms
+(8 rows)
+
+laba_4=# 
+
